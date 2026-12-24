@@ -1,0 +1,34 @@
+// app.rc — edit as text, not in the resource editor (it rewrites the file).
+#include <windows.h>
+#include "Version.h"
+
+IDI_ICON1 ICON "server.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    M3S_VERSION_COMMAS
+ PRODUCTVERSION M3S_VERSION_COMMAS
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      M3S_COMPANY
+            VALUE "FileDescription",  "Mould3r Compute Server"
+            VALUE "FileVersion",      M3S_VERSION_STRING
+            VALUE "InternalName",     "Mould3rServer.exe"
+            VALUE "LegalCopyright",   M3S_COPYRIGHT
+            VALUE "OriginalFilename", "Mould3rServer.exe"
+            VALUE "ProductName",      "Mould3r Compute Server"
+            VALUE "ProductVersion",   M3S_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

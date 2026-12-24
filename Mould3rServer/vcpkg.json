@@ -1,0 +1,11 @@
+{
+  "name": "mould3r-server",
+  "version-string": "0.1.0",
+  "description": "Mould3r Compute Server - runs Mould3r's 3D simulations",
+  "dependencies": [
+    "wxwidgets",
+    "nlohmann-json",
+    "glm",
+    "eigen3"
+  ]
+}

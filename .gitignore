@@ -1,0 +1,13 @@
+.vs/
+*.user
+x64/
+Debug/
+Release/
+*.aps
+*.obj
+*.pdb
+*.ilk
+*.tlog/
+*.log
+vcpkg_installed/
+build/
