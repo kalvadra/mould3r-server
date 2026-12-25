@@ -5,6 +5,7 @@
 #include <wx/fileconf.h>
 #include <wx/ffile.h>
 #include <wx/dcbuffer.h>
+#include <wx/display.h>
 #include <wx/filename.h>
 #include <wx/gauge.h>
 #include <wx/graphics.h>
@@ -186,6 +187,15 @@ ServerWindow::ServerWindow()
 #ifdef __WXMSW__
     if (m_memoryLimit) Log("Each job may use up to " + wxString::Format("%.0f GB", (double)m_memoryLimit / 1e9) + " of memory");
 #endif
+    {
+        const fs::path data(m_dataFolder.ToStdWstring());
+        std::string note, error;
+        m_identity = Identity::Load(data / "identity.dat", note, error);
+        for (const std::string& s : { note, error }) if (!s.empty()) Log(U(s));
+        m_peers = std::make_shared<PeerList>(data / "paired.json");
+        error.clear();
+        if (!m_peers->Load(error)) Log(U(error));
+    }
     StartServer();
     RefreshState();
 }
@@ -215,7 +225,9 @@ wxPanel* ServerWindow::Card(wxWindow* parent, wxSizer* into, const wxString& tit
 void ServerWindow::BuildUi()
 {
     const int gap = FromDIP(8);
-    auto* root = new wxPanel(this);
+    // Scrolls when the window is lower than everything in it.
+    auto* root = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxVSCROLL | wxTAB_TRAVERSAL);
+    root->SetScrollRate(0, FromDIP(10));
     root->SetBackgroundColour(Style::AppBg);
     auto* page = new wxBoxSizer(wxVERTICAL);
 
@@ -275,11 +287,45 @@ void ServerWindow::BuildUi()
     address->Add(m_copyAddress, 0, wxALIGN_CENTRE_VERTICAL);
     grid->Add(address, 1, wxEXPAND);
     row("Who can connect");
-    grid->Add(Label(card, "Only programs on this PC. Other PCs will be able to once pairing is built.", Style::TextPrimary), 0, wxALIGN_CENTRE_VERTICAL);
+    grid->Add(Label(card, "Paired apps on this PC, over an encrypted connection. Other PCs can't yet.", Style::TextPrimary), 0, wxALIGN_CENTRE_VERTICAL);
     body->Add(grid, 0, wxEXPAND);
 
+    // ---- Pairing
+    card = Card(root, page, "Paired apps", body);
+    auto* pairing = new wxBoxSizer(wxHORIZONTAL);
+    m_code = Label(card, "", Style::TextPrimary, 18, true);
+    m_code->SetFont(wxFont(wxFontInfo(Style::Ui(18)).Family(wxFONTFAMILY_TELETYPE).Bold()));
+    m_copyCode = Button(card, "Copy", Style::BtnSmall, 64);
+    m_copyCode->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+    {
+        if (!wxTheClipboard->Open()) return;
+        wxTheClipboard->SetData(new wxTextDataObject(m_code->GetLabel()));
+        wxTheClipboard->Close();
+    });
+    m_pairHint = Label(card, "", Style::TextMuted);
+    m_pair = Button(card, "Pair an app", Style::BtnSecondarySelected, 108);
+    m_pair->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { TogglePairing(); });
+    pairing->Add(m_code, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(12));
+    pairing->Add(m_copyCode, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(12));
+    pairing->Add(m_pairHint, 1, wxALIGN_CENTRE_VERTICAL);
+    pairing->Add(m_pair, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT, gap);
+    pairing->SetMinSize(FromDIP(wxSize(-1, 34)));
+    body->Add(pairing, 0, wxEXPAND | wxBOTTOM, gap);
+    auto* known = new wxBoxSizer(wxHORIZONTAL);
+    m_paired = new wxListCtrl(card, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(-1, 64)), wxLC_REPORT | wxLC_SINGLE_SEL | wxBORDER_SIMPLE);
+    m_paired->SetBackgroundColour(Style::InputBg);
+    m_paired->SetTextColour(Style::TextPrimary);
+    m_paired->InsertColumn(0, "Name", wxLIST_FORMAT_LEFT, FromDIP(260));
+    m_paired->InsertColumn(1, "Paired on", wxLIST_FORMAT_LEFT, FromDIP(150));
+    m_paired->InsertColumn(2, "Identity", wxLIST_FORMAT_LEFT, FromDIP(120));
+    m_remove = Button(card, "Remove", Style::BtnSmall, 108);
+    m_remove->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { RemovePaired(); });
+    known->Add(m_paired, 1, wxEXPAND);
+    known->Add(m_remove, 0, wxLEFT, gap);
+    body->Add(known, 0, wxEXPAND);
+
     // ---- Jobs
-    card = Card(root, page, "Jobs", body, 3);
+    card = Card(root, page, "Jobs", body, 1);
     auto* now = new wxBoxSizer(wxHORIZONTAL);
     m_current = Label(card, "Nothing running", Style::TextPrimary);
     m_gauge = new wxGauge(card, wxID_ANY, 1000, wxDefaultPosition, FromDIP(wxSize(160, 10)), wxGA_HORIZONTAL | wxGA_SMOOTH);
@@ -289,26 +335,26 @@ void ServerWindow::BuildUi()
     now->Add(m_gauge, 0, wxALIGN_CENTRE_VERTICAL | wxLEFT | wxRIGHT, FromDIP(12));
     now->Add(m_cancel, 0, wxALIGN_CENTRE_VERTICAL);
     body->Add(now, 0, wxEXPAND | wxBOTTOM, gap);
-    m_list = new wxListCtrl(card, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(-1, 130)), wxLC_REPORT | wxLC_SINGLE_SEL | wxBORDER_SIMPLE);
+    m_list = new wxListCtrl(card, wxID_ANY, wxDefaultPosition, FromDIP(wxSize(-1, 84)), wxLC_REPORT | wxLC_SINGLE_SEL | wxBORDER_SIMPLE);
     m_list->SetBackgroundColour(Style::InputBg);
     m_list->SetTextColour(Style::TextPrimary);
-    const struct { const char* title; int width; } cols[] = { { "Job", 70 }, { "Type", 80 }, { "State", 90 }, { "Received", 80 }, { "Took", 90 }, { "Sent", 70 }, { "Result", 80 }, { "Note", 120 } };
-    for (int i = 0; i < 8; ++i) m_list->InsertColumn(i, cols[i].title, wxLIST_FORMAT_LEFT, FromDIP(cols[i].width));
+    const struct { const char* title; int width; } cols[] = { { "Job", 64 }, { "Type", 66 }, { "From", 110 }, { "State", 76 }, { "Received", 74 }, { "Took", 84 }, { "Sent", 66 }, { "Result", 66 }, { "Note", 120 } };
+    for (int i = 0; i < 9; ++i) m_list->InsertColumn(i, cols[i].title, wxLIST_FORMAT_LEFT, FromDIP(cols[i].width));
     // The last column takes what is left.
     m_list->Bind(wxEVT_SIZE, [this](wxSizeEvent& e)
     {
         e.Skip();
         int used = wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, m_list) + FromDIP(4);
-        for (int i = 0; i < 7; ++i) used += m_list->GetColumnWidth(i);
-        m_list->SetColumnWidth(7, std::max(FromDIP(120), m_list->GetSize().x - used));
+        for (int i = 0; i < 8; ++i) used += m_list->GetColumnWidth(i);
+        m_list->SetColumnWidth(8, std::max(FromDIP(120), m_list->GetSize().x - used));
     });
     body->Add(m_list, 1, wxEXPAND);
 
     // ---- Log
-    card = Card(root, page, "Log", body, 2);
+    card = Card(root, page, "Log", body, 1);
     m_log = Box(card, "", -1, wxTE_MULTILINE | wxTE_READONLY | wxTE_DONTWRAP);
     m_log->SetFont(wxFont(wxFontInfo(Style::Ui(9)).Family(wxFONTFAMILY_TELETYPE)));
-    m_log->SetMinSize(FromDIP(wxSize(-1, 90)));
+    m_log->SetMinSize(FromDIP(wxSize(-1, 60)));
     body->Add(m_log, 1, wxEXPAND | wxBOTTOM, gap);
     auto* tools = new wxBoxSizer(wxHORIZONTAL);
     m_test = Button(card, "Run a test job", Style::BtnSecondarySelected, 120);
@@ -327,15 +373,18 @@ void ServerWindow::BuildUi()
     auto* outer = new wxBoxSizer(wxVERTICAL);
     outer->Add(root, 1, wxEXPAND);
     SetSizer(outer);
-    SetClientSize(FromDIP(wxSize(800, 680)));
-    SetMinClientSize(FromDIP(wxSize(700, 560)));
+    // As tall as the screen has room for, on a small or strongly scaled one.
+    const wxSize room = wxDisplay(this).GetClientArea().GetSize() - FromDIP(wxSize(40, 60));
+    auto fitted = [&](int w, int h) { wxSize s = FromDIP(wxSize(w, h)); s.DecTo(room); return s; };
+    SetClientSize(fitted(820, 800));
+    SetMinClientSize(fitted(720, 420));
     Centre();
 }
 
 // ---- Start / stop ----------------------------------------------------------------------
 void ServerWindow::StartServer()
 {
-    if (ServerRunning()) return;
+    if (ServerRunning() || !m_identity) return;
     long port = 0;
     const wxString name = m_nameBox->GetValue().Strip(wxString::both);
     if (!m_portBox->GetValue().ToLong(&port) || port < 1024 || port > 65535)
@@ -352,6 +401,8 @@ void ServerWindow::StartServer()
     o.name = std::string(m_name.utf8_str());
     o.version = M3S_VERSION_STRING;
     o.port = m_port;
+    o.identity = m_identity;
+    o.peers = m_peers;
     o.folder = fs::path(m_dataFolder.ToStdWstring()) / "jobs";
     if (!HasMesher()) o.types = { SimJob::Type::Fill3D };
     m_server = std::make_unique<JobServer>(*m_runner, o);
@@ -474,7 +525,90 @@ void ServerWindow::RefreshState()
         m_address->GetParent()->Layout();
     }
     SetEnabled(m_test, on && !m_testJob);
+    RefreshPairing();
     RefreshJobs();
+}
+
+// ---- Pairing ------------------------------------------------------------------------
+void ServerWindow::TogglePairing()
+{
+    if (!ServerRunning()) return;
+    if (!m_code->GetLabel().empty())
+    {
+        m_server->ClosePairing();
+        m_code->SetLabel("");
+        m_pairHint->SetLabel("");
+    }
+    else
+    {
+        m_peersBefore = m_peers->All();
+        m_code->SetLabel(U(m_server->OpenPairing()));
+    }
+    RefreshPairing();
+}
+
+void ServerWindow::RemovePaired()
+{
+    const long i = m_paired->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+    if (i < 0 || (size_t)i >= m_shownPeers.size()) return;
+    const Peer p = m_shownPeers[(size_t)i];
+    if (wxMessageBox("Remove " + U(p.name) + "? Its jobs are cancelled, and it has to pair again to use this server.", kTitle,
+                     wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES) return;
+    std::string error;
+    const bool ok = ServerRunning() ? m_server->Unpair(p.fingerprint, error) : m_peers->Remove(p.fingerprint, error);
+    if (!ok) Log(U(error) + " " + U(p.name) + " is refused until the server is restarted.");
+    if (m_code->GetLabel().empty()) m_pairHint->SetLabel("");
+    RefreshPairing();
+}
+
+void ServerWindow::RefreshPairing()
+{
+    // ---- Who is paired
+    const std::vector<Peer> peers = m_peers->All();
+    auto same = [](const Peer& a, const Peer& b) { return a.fingerprint == b.fingerprint && a.name == b.name && a.pairedAt == b.pairedAt; };
+    if (!std::equal(peers.begin(), peers.end(), m_shownPeers.begin(), m_shownPeers.end(), same))
+    {
+        m_shownPeers = peers;
+        m_paired->DeleteAllItems();
+        for (size_t i = 0; i < peers.size(); ++i)
+        {
+            m_paired->InsertItem((long)i, U(peers[i].name));
+            m_paired->SetItem((long)i, 1, wxDateTime((time_t)peers[i].pairedAt).Format("%Y-%m-%d %H:%M"));
+            m_paired->SetItem((long)i, 2, U(peers[i].fingerprint.substr(0, 12)));
+        }
+    }
+    SetEnabled(m_remove, m_paired->GetSelectedItemCount() > 0);
+
+    // ---- The open code
+    const double left = ServerRunning() ? m_server->PairingSecondsLeft() : 0.0;
+    wxString hint = m_pairHint->GetLabel();
+    if (!m_code->GetLabel().empty() && left <= 0.0)
+    {
+        // Used, out of time, or tried wrongly too often.
+        m_code->SetLabel("");
+        hint = "The code is no longer valid. Get a new one to pair an app.";
+        for (const Peer& p : peers)
+            if (std::none_of(m_peersBefore.begin(), m_peersBefore.end(), [&](const Peer& b) { return same(b, p); })) hint = "Paired with " + U(p.name) + ".";
+    }
+    const bool open = !m_code->GetLabel().empty();
+    if (open)
+    {
+        const int s = (int)std::ceil(left);
+        hint = wxString::Format("Type it in Mould3r, once, within %d:%02d", s / 60, s % 60);
+    }
+    else if (hint.empty())
+        hint = peers.empty() ? "No app is paired yet. Get a one-time code, then type it in Mould3r." : "Get a one-time code to pair another app.";
+    if (hint != m_pairHint->GetLabel()) m_pairHint->SetLabel(hint);
+    if (m_copyCode->IsShown() != open || m_code->IsShown() != open)
+    {
+        m_code->Show(open);
+        m_copyCode->Show(open);
+        m_pair->SetLabel(open ? "Cancel" : "Pair an app");
+        m_pair->SetBackgroundColour(open ? Style::BtnSecondary : Style::BtnSecondarySelected);
+        m_pair->Refresh();
+        m_code->GetParent()->Layout();
+    }
+    SetEnabled(m_pair, ServerRunning());
 }
 
 void ServerWindow::RefreshJobs()
@@ -520,6 +654,7 @@ void ServerWindow::RefreshJobs()
         wxArrayString r;
         r.Add(U(j.status.id.substr(0, 6)));
         r.Add(Kind(j.status.type));
+        r.Add(U(j.from));
         r.Add(State(j.status));
         r.Add(wxDateTime(JobServer::Clock::to_time_t(j.created)).FormatISOTime());
         const bool started = j.started.time_since_epoch().count() != 0, over = j.ended.time_since_epoch().count() != 0;
@@ -538,7 +673,7 @@ void ServerWindow::RefreshJobs()
     {
         m_list->InsertItem((long)i, rows[i][0]);
         for (int k = 1; k < (int)rows[i].size(); ++k) m_list->SetItem((long)i, k, rows[i][(size_t)k]);
-        if (rows[i][2] == "Failed") m_list->SetItemTextColour((long)i, wxColour(0xFF, 0x9A, 0x9A));
+        if (rows[i][3] == "Failed") m_list->SetItemTextColour((long)i, wxColour(0xFF, 0x9A, 0x9A));
     }
     m_list->Thaw();
 }
@@ -565,7 +700,7 @@ void ServerWindow::StartTestJob()
     m_testFiles = std::make_unique<SimJob::Files>(fs::path(m_dataFolder.ToStdWstring()) / "test", "test");
     std::string error;
     if (Flow3D::WriteFillInput(m_testFiles->in, c.mesh, c.bc, c.setup, error))
-        m_testJob = RemoteJobRunner("the server", "127.0.0.1", m_server->Port()).Start(SimJob::Type::Fill3D, *m_testFiles, error);
+        m_testJob = RemoteJobRunner(m_identity, "the server", "127.0.0.1", m_server->Port(), m_identity->Fingerprint()).Start(SimJob::Type::Fill3D, *m_testFiles, error);
     if (!m_testJob)
     {
         m_testFiles->RemoveAll();
@@ -611,8 +746,9 @@ void ServerWindow::CopyDebugInfo()
       << "wxWidgets: " << wxVERSION_NUM_DOT_STRING << "\n"
       << "3D mesher: " << (HasMesher() ? "included" : "not included") << "\n"
       << "Protocol: " << M3Net::kProtocol << "\n"
+      << "Identity: " << (m_identity ? U(m_identity->Fingerprint().substr(0, 12)) : wxString("none")) << ", " << (int)m_shownPeers.size() << " paired\n"
       << "State: " << m_state->GetLabel() << ", " << m_address->GetLabel() << "\n\n"
-      << "Jobs (id | type | state | received | took | sent | result | note)\n" << m_shownJobs << "\n"
+      << "Jobs (id | type | from | state | received | took | sent | result | note)\n" << m_shownJobs << "\n"
       << "Log\n" << m_log->GetValue();
     if (!wxTheClipboard->Open()) return;
     wxTheClipboard->SetData(new wxTextDataObject(s));

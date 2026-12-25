@@ -1,7 +1,8 @@
 #pragma once
 // ===========================================================================
 // ServerWindow — the compute server's window: start / stop, where it can be
-// reached, what it is running, and what has happened.
+// reached, which apps are paired with it, what it is running, and what has
+// happened.
 //
 // It only shows and steers; the work is JobServer's (core/m3net), on its own
 // threads. A timer reads the server's state a few times a second; the server's
@@ -42,6 +43,9 @@ private:
     void StopServer();
     void RefreshState();       // everything that changes by itself
     void RefreshJobs();
+    void RefreshPairing();
+    void TogglePairing();      // open a code, or withdraw it
+    void RemovePaired();
     void Log(const wxString& line);
     void WriteQueuedLog();
     void OnClose(wxCloseEvent& e);
@@ -50,7 +54,7 @@ private:
     void CopyDebugInfo();
     bool JobActive() const;
 
-    // Settings, log and job files: %LOCALAPPDATA%\Mould3rServer.
+    // Settings, identity, pairings, log and job files: %LOCALAPPDATA%\Mould3rServer.
     void LoadSettings();
     void SaveSettings();
 
@@ -61,6 +65,8 @@ private:
     uint64_t                         m_memoryLimit = 0;
     std::unique_ptr<LocalJobRunner>  m_runner;   // outlives the server
     std::unique_ptr<JobServer>       m_server;
+    std::shared_ptr<const Identity>  m_identity;
+    std::shared_ptr<PeerList>        m_peers;
 
     std::mutex            m_logMutex;      // the server's threads write, the timer reads
     std::vector<wxString> m_logQueue;
@@ -83,6 +89,14 @@ private:
     wxTextCtrl*    m_portBox = nullptr;
     wxStaticText*  m_address = nullptr;
     RoundedButton* m_copyAddress = nullptr;
+    wxStaticText*  m_code = nullptr;       // the open pairing code; never logged
+    RoundedButton* m_copyCode = nullptr;
+    RoundedButton* m_pair = nullptr;
+    wxStaticText*  m_pairHint = nullptr;
+    wxListCtrl*    m_paired = nullptr;
+    RoundedButton* m_remove = nullptr;
+    std::vector<Peer> m_shownPeers;        // what m_paired shows
+    std::vector<Peer> m_peersBefore;       // when the code was opened
     wxStaticText*  m_current = nullptr;
     wxGauge*       m_gauge = nullptr;
     RoundedButton* m_cancel = nullptr;

@@ -6,6 +6,7 @@
     "wxwidgets",
     "nlohmann-json",
     "glm",
-    "eigen3"
+    "eigen3",
+    "openssl"
   ]
 }
