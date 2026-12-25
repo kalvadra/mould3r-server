@@ -22,6 +22,7 @@
 
 class RoundedButton;
 class ServerTrayIcon;
+class wxCheckBox;
 class wxGauge;
 class wxListCtrl;
 
@@ -34,6 +35,7 @@ public:
     void Reveal();        // from the tray icon
     void ToggleServer();
     void Quit();          // asks first if a job is running
+    void UseNetwork(bool on);   // accept other PCs; restarts the server
     bool ServerRunning() const { return m_server && m_server->Running(); }
 
 private:
@@ -42,6 +44,7 @@ private:
     void StartServer();
     void StopServer();
     void RefreshState();       // everything that changes by itself
+    void RefreshAddress();
     void RefreshJobs();
     void RefreshPairing();
     void TogglePairing();      // open a code, or withdraw it
@@ -60,6 +63,7 @@ private:
 
     wxString m_name;
     int      m_port = M3Net::kDefaultPort;
+    bool     m_network = false;
 
     wxString                         m_dataFolder;
     uint64_t                         m_memoryLimit = 0;
@@ -88,6 +92,9 @@ private:
     wxTextCtrl*    m_nameBox = nullptr;
     wxTextCtrl*    m_portBox = nullptr;
     wxStaticText*  m_address = nullptr;
+    wxString       m_firstAddress;         // what Copy copies
+    int            m_addressAge = 0;       // timer ticks since we looked
+    wxCheckBox*    m_networkBox = nullptr;
     RoundedButton* m_copyAddress = nullptr;
     wxStaticText*  m_code = nullptr;       // the open pairing code; never logged
     RoundedButton* m_copyCode = nullptr;

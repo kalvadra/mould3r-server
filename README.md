@@ -2,7 +2,7 @@
 
 Runs Mould3r's heavy 3D simulations (meshing and mould filling) in their own program, so they can move off the PC you design on.
 
-**Status: early.** Connections are encrypted and only paired apps are accepted, but for now only from the same PC.
+**Status: early.** Connections are encrypted, and only paired apps can send jobs, from this PC or others on its network.
 
 ## Build it (Windows)
 
@@ -22,7 +22,16 @@ Open `Mould3rServer.slnx`, choose **Release | x64** and build. The first build t
 
 Start `Mould3rServer.exe`. The server starts with it, at `127.0.0.1:42710`. **Run a test job** sends it a small sample fill and checks the answer.
 
-**To pair Mould3r with it**, press **Pair an app**. Then, in Mould3r's 3D Flow Analysis card, choose the server under **Run on**, press **Pair...** and type the code. A code works once, for five minutes. Pairing lasts until you remove the app from the list.
+**To use it from another PC**, tick **Other PCs on this network**. Windows then asks whether to allow the program on the network: allow it for private networks.
+
+**To pair Mould3r with it**, choose **Compute server** under **Run on** in Mould3r's 3D Flow Analysis card, press **Choose server...** and pick it from the list. Then press **Pair an app** here and type the code in Mould3r. A code works once, for five minutes. Pairing lasts until you remove the app from the list, even if the PC's address changes.
+
+**If it isn't in the list:**
+
+- Type the address its window shows. The list only covers the network the PC is on, so a server on another subnet or over a VPN such as NetBird always needs its address.
+- If the address doesn't answer either, look in Windows Security under **Firewall & network protection > Allow an app through firewall**. `Mould3rServer.exe` has to be ticked for the kind of network you are on. It uses TCP and UDP port 42710.
+
+Don't forward its port to the internet. A VPN does the same job without exposing it.
 
 Closing the window leaves the server running, with an icon near the clock: double-click it to come back, right-click it to stop or quit. The PC is kept awake while a job runs.
 

@@ -4,6 +4,7 @@
 #include <wx/clipbrd.h>
 #include <wx/fileconf.h>
 #include <wx/ffile.h>
+#include <wx/checkbox.h>
 #include <wx/dcbuffer.h>
 #include <wx/display.h>
 #include <wx/filename.h>
@@ -27,6 +28,7 @@
 
 #include "Fill3DJob.h"
 #include "MeshWorker.h"
+#include "Discovery.h"
 #include "RemoteJobRunner.h"
 #include "RoundedButton.h"
 #include "SampleJob.h"
@@ -280,14 +282,21 @@ void ServerWindow::BuildUi()
     m_copyAddress->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
     {
         if (!wxTheClipboard->Open()) return;
-        wxTheClipboard->SetData(new wxTextDataObject(m_address->GetLabel()));
+        wxTheClipboard->SetData(new wxTextDataObject(m_firstAddress));
         wxTheClipboard->Close();
     });
     address->Add(m_address, 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, FromDIP(12));
     address->Add(m_copyAddress, 0, wxALIGN_CENTRE_VERTICAL);
     grid->Add(address, 1, wxEXPAND);
     row("Who can connect");
-    grid->Add(Label(card, "Paired apps on this PC, over an encrypted connection. Other PCs can't yet.", Style::TextPrimary), 0, wxALIGN_CENTRE_VERTICAL);
+    auto* who = new wxBoxSizer(wxHORIZONTAL);
+    who->Add(Label(card, "Paired apps on this PC, plus:", Style::TextPrimary), 0, wxALIGN_CENTRE_VERTICAL | wxRIGHT, gap);
+    m_networkBox = new wxCheckBox(card, wxID_ANY, "Other PCs on this network");
+    m_networkBox->SetForegroundColour(Style::TextPrimary);
+    m_networkBox->SetValue(m_network);
+    m_networkBox->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) { UseNetwork(e.IsChecked()); });
+    who->Add(m_networkBox, 0, wxALIGN_CENTRE_VERTICAL);
+    grid->Add(who, 0, wxALIGN_CENTRE_VERTICAL);
     body->Add(grid, 0, wxEXPAND);
 
     // ---- Pairing
@@ -401,6 +410,7 @@ void ServerWindow::StartServer()
     o.name = std::string(m_name.utf8_str());
     o.version = M3S_VERSION_STRING;
     o.port = m_port;
+    o.network = m_network;
     o.identity = m_identity;
     o.peers = m_peers;
     o.folder = fs::path(m_dataFolder.ToStdWstring()) / "jobs";
@@ -433,6 +443,25 @@ void ServerWindow::ToggleServer()
     }
     else
         StartServer();
+    RefreshState();
+}
+
+void ServerWindow::UseNetwork(bool on)
+{
+    if (JobActive() && wxMessageBox("A job is running. Restart the server and cancel it?", kTitle, wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES)
+    {
+        m_networkBox->SetValue(m_network);
+        return;
+    }
+    m_network = on;
+    SaveSettings();
+    if (ServerRunning())
+    {
+        StopServer();
+        StartServer();
+    }
+    if (on) Log("If Windows asks, allow this program on private networks. Without that, other PCs can't reach it");
+    m_addressAge = 0;
     RefreshState();
 }
 
@@ -513,7 +542,7 @@ void ServerWindow::RefreshState()
         m_startStop->SetLabel(on ? "Stop server" : "Start server");
         m_startStop->SetBackgroundColour(on ? Style::BtnSecondary : Style::BtnGenerate);
         m_startStop->Refresh();
-        m_address->SetLabel(on ? wxString::Format("127.0.0.1:%d", m_server->Port()) : wxString("Not running"));
+        m_addressAge = 0;
         SetEnabled(m_copyAddress, on);
         m_nameBox->SetEditable(!on);
         m_portBox->SetEditable(!on);
@@ -522,11 +551,30 @@ void ServerWindow::RefreshState()
         m_nameBox->Refresh();
         m_portBox->Refresh();
         if (m_tray && m_icon.IsOk()) m_tray->SetIcon(m_icon, kTitle + (on ? ": running" : ": stopped"));
-        m_address->GetParent()->Layout();
     }
+    RefreshAddress();
     SetEnabled(m_test, on && !m_testJob);
     RefreshPairing();
     RefreshJobs();
+}
+
+void ServerWindow::RefreshAddress()
+{
+    if (m_addressAge++ % 20) return;   // every 5 s: networks come and go
+    wxString text = "Not running";
+    m_firstAddress.clear();
+    if (ServerRunning())
+    {
+        const wxString port = wxString::Format(":%d", m_server->Port());
+        std::vector<wxString> at;
+        if (m_network) for (const M3Net::Nic& n : M3Net::Nics()) at.push_back(U(n.address) + port);
+        if (at.empty()) at.push_back("127.0.0.1" + port);
+        m_firstAddress = text = at[0];
+        for (size_t i = 1; i < at.size() && i < 3; ++i) text += "  or  " + at[i];
+    }
+    if (text == m_address->GetLabel()) return;
+    m_address->SetLabel(text);
+    m_address->GetParent()->Layout();
 }
 
 // ---- Pairing ------------------------------------------------------------------------
@@ -763,6 +811,7 @@ void ServerWindow::LoadSettings()
     wxFileConfig c("", "", m_dataFolder + wxFILE_SEP_PATH + "settings.ini", "", wxCONFIG_USE_LOCAL_FILE);
     m_name = c.Read("Name", wxGetHostName());
     m_port = (int)c.ReadLong("Port", M3Net::kDefaultPort);
+    m_network = c.ReadBool("Network", false);
     m_toldAboutTray = c.ReadBool("ToldAboutTray", false);
 }
 
@@ -771,6 +820,7 @@ void ServerWindow::SaveSettings()
     wxFileConfig c("", "", m_dataFolder + wxFILE_SEP_PATH + "settings.ini", "", wxCONFIG_USE_LOCAL_FILE);
     c.Write("Name", m_name);
     c.Write("Port", (long)m_port);
+    c.Write("Network", m_network);
     c.Write("ToldAboutTray", m_toldAboutTray);
     c.Flush();
 }
